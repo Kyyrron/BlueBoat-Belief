@@ -5,8 +5,16 @@ offscreen, unmodified) with the installed ``belief_map`` node attached and recor
 then reports what Belief saw and replays the recorded inputs offline::
 
     python3 test/live_sim_check.py --world ~/worlds/<path>/<world> --trajectory <MCS name> \
-        --out ~/ros2_ws/sim_runs/belief_runs/<name> [--sensor geometric] [--extra k:=v ...] \
-        [--max-wall-min 20] [--allow-stale]
+        --out ~/ros2_ws/sim_runs/belief_runs/<name> [--sensor harbour_fast] [--area <survey-area yaml>] \
+        [--config <belief yaml>] [--extra k:=v ...] [--max-wall-min 20] [--allow-stale]
+
+- ``--sensor``: the simulated sonar's profile, as ``record_run.py`` takes it. Default ``harbour_fast``, the
+  ray-cast sonar the data sets and the detector are made with; ``geometric`` is the old fast model.
+- ``--area``: Belief's survey area, for the live node and for the replays. Default: the world folder (the
+  whole world). For a mission, give the file ``blueboat-belief-make-area --from-mission`` wrote.
+- ``--config``: Belief's parameter file, for the live node **and** for the replays (a detector's own
+  ``detector.class_names`` and ``detector.ignore_classes`` live there; without it every class of a trained
+  detector becomes ``other``).
 
 Rules it enforces, because a run launches Gazebo on the live ROS domain:
 - **the owner must have agreed** (superproject skill ``sim-run-recording``);
@@ -15,9 +23,10 @@ Rules it enforces, because a run launches Gazebo on the live ROS domain:
 - ``--out`` must not exist; nothing is overwritten (CM-7);
 - Belief must be built in ``~/ros2_ws/install``.
 
-With Perception's dummy detector (the only detector that exists today) the expected result is:
+With Perception's dummy detector (what the station starts by default) the expected result is:
 alignment valid, every image record unsearched, every ping geometry-only, coverage 0. The
 offline replay with ``--no-require-detector`` then shows the swath geometry (labelled ungated).
+With a trained detector the records are searched and the pings credited.
 """
 
 from __future__ import annotations
@@ -96,15 +105,20 @@ def main(argv=None) -> int:
     ap.add_argument("--world", required=True)
     ap.add_argument("--trajectory", required=True)
     ap.add_argument("--out", required=True, help="run folder to create (must not exist)")
-    ap.add_argument("--sensor", default="geometric")
+    ap.add_argument("--sensor", default="harbour_fast",
+                    help="sonar profile for record_run.py (default: harbour_fast, the present ray-cast sonar)")
+    ap.add_argument("--area", default="", help="Belief's survey area: a survey-area file (default: the world folder)")
     ap.add_argument("--extra", action="append", default=[], help="passed to record_run.py --extra")
-    ap.add_argument("--config", default="", help="Belief parameter YAML (default: the installed belief.yaml)")
+    ap.add_argument("--config", default="", help="Belief parameter YAML, for the node and the replays "
+                                                 "(default: the installed belief.yaml / the built-in defaults)")
     ap.add_argument("--max-wall-min", type=float, default=20.0)
     ap.add_argument("--allow-stale", action="store_true", help="record_run.py --allow-stale (label the run)")
     args = ap.parse_args(argv)
 
     out = Path(args.out).expanduser()
     world = Path(args.world).expanduser()
+    area = Path(args.area).expanduser() if args.area else world
+    config = str(Path(args.config).expanduser()) if args.config else ""
     busy = busy_processes()
     if busy:
         print("refused: a simulation, GCS or sonar processor is running:\n  " + "\n  ".join(busy))
@@ -118,15 +132,21 @@ def main(argv=None) -> int:
     if not (world / "metadata.yaml").is_file():
         print(f"refused: {world} is not a world folder (no metadata.yaml)")
         return 3
+    if not area.exists():
+        print(f"refused: the survey area {area} does not exist")
+        return 3
+    if config and not Path(config).is_file():
+        print(f"refused: the Belief parameter file {config} does not exist")
+        return 3
     out.mkdir(parents=True)
     env = {"HOME": str(HOME), "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "BLUEBOAT_DATA_DIR": str(out)}
 
     # ---- Belief first: its process names do not look like a simulation to record_run.py
-    cfg = f" config:={args.config}" if args.config else ""
+    cfg = f" config:={config}" if config else ""
     blog = open(out / "belief_launch.log", "w", encoding="utf-8")
     belief = subprocess.Popen(
         ["bash", "--noprofile", "--norc", "-c",
-         f"{ROS} && exec ros2 launch blueboat_belief belief_launch.py area_file:={world} "
+         f"{ROS} && exec ros2 launch blueboat_belief belief_launch.py area_file:={area} "
          f"use_sim_time:=true record_inputs:=true data_dir:={out}{cfg}"],
         env=env, stdout=blog, stderr=subprocess.STDOUT, start_new_session=True)
     t_end = time.monotonic() + 40.0
@@ -173,7 +193,8 @@ def main(argv=None) -> int:
 
     # ---- report
     rep = {"record_run_exit": rc, "wall_s": round(wall, 1), "belief_launch_exit": brc,
-           "world": str(world), "trajectory": args.trajectory, "sensor": args.sensor,
+           "world": str(world), "area": str(area), "config": config or None,
+           "trajectory": args.trajectory, "sensor": args.sensor,
            "extra": args.extra, "allow_stale": args.allow_stale}
     run_json = out / "run" / "run.json"
     if run_json.is_file():
@@ -205,8 +226,9 @@ def main(argv=None) -> int:
         renv = {"HOME": str(HOME), "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"}
         digests, ungated = [], None
         for name, extra in (("replay1", []), ("replay2", []), ("replay_ungated", ["--no-require-detector"])):
-            r = subprocess.run([venv, "-B", "-m", "blueboat_belief.cli.replay", str(bags[0]), "--area", str(world),
-                                "--out", str(out / name)] + extra, cwd=str(PKG), env=renv, capture_output=True, text=True)
+            r = subprocess.run([venv, "-B", "-m", "blueboat_belief.cli.replay", str(bags[0]), "--area", str(area),
+                                "--out", str(out / name)] + (["--config", config] if config else []) + extra,
+                               cwd=str(PKG), env=renv, capture_output=True, text=True)
             if r.returncode != 0:
                 rep[name] = "failed: " + r.stderr[-300:]
                 continue
