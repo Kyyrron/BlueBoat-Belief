@@ -28,6 +28,7 @@ Owner decisions; the IDs are cited in code and docs.
 | D-11 | `rosbags` lives in the project venv; the gate runs in the venv and on the system numpy | `test/gate.sh` |
 | D-12 | Ping evidence is placed from the transducers' point, with the fore/aft arm each ping carries (`transducer_x_offset`; CR-BEL-1, 2026-11-15). The turn gate, the frozen-pose detector and the alignment keep the navigation pose (§3 item 10). `ping.transducer_x_offset_source: config` re-places a recording | `core/belief.py`, `core/geometry.sensor_xy` |
 | D-13 | For a mission flown by the Replanner, the survey area is the mission polygon's bounding rectangle plus 20 m, the sonar's range (owner, 2026-12-03). It is a survey-area file written by `blueboat-belief-make-area --from-mission <mission> --margin-m 20`, in simulation with `--anchor` = the world's `geo_anchor`. A world folder as the area stays valid for runs without a mission | `cli/make_area.py`, `io/missions.mission_rectangle` (no code change) |
+| D-14 | Map v2 (spec_session40 §1, `map_v2_spec.md`; owner 2026-12-17): `certainty.mode: v1 \| v2`, default v1. v2 replaces only the existence log-odds with session 39's fitted rule (`ContactTableV2`) and publishes a calibrated `certainty`; debris is kept as kind "other"; the parameter file is a config value with its sha256 recorded | `core/map_v2.py`, `core/contacts.ContactTableV2`, `core/config.CertaintyCfg` |
 | Q-1 | `BeliefGrid` is TRANSIENT_LOCAL depth 1 **and** republished at 1 Hz | `ros/belief_node.py` |
 | Q-3 | Per-sector miss accounting (`aspect_log_miss`) is published | `core/grid.py` |
 | Q-4 | Synthetic inputs live only in `test/`; no ground-truth reader in Belief | `test/scenarios.py` |
@@ -41,7 +42,7 @@ Owner decisions; the IDs are cited in code and docs.
 
 Kept by the implementation and reported, each keeping the model as it is: the pairwise rule with
 its order dependence beyond two looks stated (`MATH.md` §7); the sequential contact update
-(`MATH.md` §9); no field of `belief_grid/0` added since the contract was implemented.
+(`MATH.md` §9); the fields added to `belief_grid/0` are listed in `topics.md` §10 (D-C4, D-C5, D-C7).
 
 ## 2. Architecture choices
 

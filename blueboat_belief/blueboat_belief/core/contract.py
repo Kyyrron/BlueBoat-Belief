@@ -17,6 +17,7 @@ import numpy as np
 
 from .. import __version__
 from .belief import Belief
+from .config import certainty_sea, effective_ignore_classes
 
 CONTRACT_VERSION = "belief_grid/0"
 MODEL_PARAMS_SCHEMA = 1
@@ -46,9 +47,11 @@ CONTACT_FIELDS: Dict[str, str] = {
     "created": "builtin_interfaces/Time", "updated": "builtin_interfaces/Time",
     "look_bearings_deg": "float32[]", "look_ranges_m": "float32[]", "look_detected": "bool[]",
     "detection_ids": "string[]",
+    "certainty": "float32", "kind": "uint8", "l_raw": "float32", "n_counted_looks": "uint16",
+    "look_counted": "bool[]",
 }
 # fields added to belief_grid/0 by this producer (docs/topics.md §10, D-C4, D-C5)
-ADDED_FIELDS = {"area_x", "area_y", "look_detected"}
+ADDED_FIELDS = {"area_x", "area_y", "look_detected", "certainty", "kind", "l_raw", "n_counted_looks", "look_counted"}
 
 
 def model_params(b: Belief) -> dict:
@@ -79,6 +82,14 @@ def model_params(b: Belief) -> dict:
         "association": {"gate_m": c.association.gate_m, "chi2": c.association.chi2},
         "area": {"name": b.area.name, "format": b.area.source_format},
         # the fore/aft arm the applied pings were placed with (MATH §1 item 7); null before any
+        # map v2 (MATH §9.11): which existence rule the contacts carry; under v1 "certainty" is NaN
+        "certainty": {"mode": c.certainty.mode, "sea": c.certainty.sea, "table_sea": certainty_sea(c),
+                      "calm_uses_harbour_chop": c.certainty.sea == "calm", "found_level": c.certainty.found_level,
+                      "params_file": c.certainty.params_file if c.certainty.mode == "v2" else "",
+                      "params_sha256": getattr(b.contacts, "v2_sha256", ""),
+                      "params_version": (b.contacts.v2_params.get("version", "") if hasattr(b.contacts, "v2_params")
+                                         else ""),
+                      "ignore_classes": sorted(effective_ignore_classes(c))},
         "transducer_x_offset": {"source": c.ping.transducer_x_offset_source,
                                 "min_m": lo if math.isfinite(lo) else None,
                                 "max_m": hi if math.isfinite(hi) else None},

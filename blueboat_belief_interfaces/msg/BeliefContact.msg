@@ -23,3 +23,11 @@ float32[] look_bearings_deg               # per look: directed look bearing (deg
 float32[] look_ranges_m                   # per look: ground range boat -> contact
 bool[] look_detected                      # per look: detected (true) or missed (false); added to belief_grid/0
 string[] detection_ids                    # "<array stamp ns>:<Detection2D.id>" (ids repeat across GCS streams)
+# map v2 (docs/MATH.md §9.11; added to belief_grid/0). Under certainty.mode v1: certainty NaN, l_raw = Belief's L.
+uint8 KIND_TARGET=0
+uint8 KIND_OTHER=1
+float32 certainty                         # calibrated: the share of contacts like this one that are real (v2); NaN in v1
+uint8 kind                                # KIND_TARGET (block, drum, pipe, tyre, trap) or KIND_OTHER (debris)
+float32 l_raw                             # raw log-odds of the active rule; p_exists = sigmoid(l_raw), not calibrated
+uint16 n_counted_looks                    # looks detected, or covered with PD* > 0
+bool[] look_counted                       # per look (aligned with look_bearings_deg): counted

@@ -168,6 +168,10 @@ python3 -m blueboat_belief.cli.replay <bag folder> --area <world|area.yaml> [--c
 
 ## 6. Status (keep current; replace, do not append)
 - **Offline gate** green in both Python environments (`VALIDATION_REPORT.md` §1).
+- **Map v2 (2026-12-17, MATH §9.11)** in the source tree, behind `certainty.mode` (default v1: unchanged,
+  bit-identical on a recorded E4 run). Mode v2 equals session 39's offline rule on that run (Δcertainty = 0 on
+  every contact). Params for the last test: `config/map_v2/params_v2_cal2.json` (sha256 72b310b2…). Not in
+  `~/ros2_ws/install`; a private overlay (`sim_runs/v2_build_40/install`) runs it in session 40's pilot.
 - **Fore/aft arm (D-12, 2026-11-15)** applied in the source tree: with an arm of 0 every grid array
   and contact is identical to before (only the added `model_params_json` key differs). On the
   re-placed `b3a_sea_validation` recording, the four tyres' East and West passes went from

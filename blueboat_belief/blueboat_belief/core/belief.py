@@ -17,8 +17,8 @@ import numpy as np
 
 from .alignment import Aligner
 from .area import FORMAT_WORLD, SurveyArea, grid_for_area
-from .config import BeliefConfig
-from .contacts import ContactTable, valid_covariance
+from .config import BeliefConfig, effective_ignore_classes
+from .contacts import ContactTable, make_contact_table, valid_covariance
 from .coverage import CoverageTimeline, RecordTimeline
 from .geometry import PORT, STARBOARD, look_bearing, sector_of, sensor_xy, side_of_point
 from .grid import Grid
@@ -116,7 +116,8 @@ class Belief:
         self.area = area
         self.geom, self.inside = grid_for_area(area, cfg.grid.resolution_m)
         self.grid = Grid(cfg, self.geom, self.inside)
-        self.contacts = ContactTable(cfg)
+        self.contacts: ContactTable = make_contact_table(cfg)   # v1, or map v2 (MATH §9.11)
+        self.ignore_classes = frozenset(effective_ignore_classes(cfg))
         self.aligner = Aligner(cfg.alignment, area.lat0, area.lon0,
                                expect_identity=(area.source_format == FORMAT_WORLD))
         tol, span = cfg.pose.stamp_tolerance_s, cfg.pose.buffer_s
@@ -353,7 +354,7 @@ class Belief:
     def _accept_dets(self, a: DetArray, poses: Tuple[Optional[Tuple[float, float, float]], ...]) -> None:
         self.stats["arrays"] += 1
         self._newest_array_t = max(self._newest_array_t, a.t)
-        ignore = set(self.cfg.detector.ignore_classes)
+        ignore = self.ignore_classes
         real = True
         for d in a.detections:
             if d.class_name in ignore:

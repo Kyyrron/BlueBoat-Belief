@@ -29,7 +29,8 @@ def _jsonable(v: Any) -> Any:
     if isinstance(v, np.ndarray):
         return [_jsonable(x) for x in v.tolist()]
     if isinstance(v, (np.floating,)):
-        return float(v)
+        f = float(v)
+        return None if f != f else f          # NaN scalar (e.g. certainty under v1) -> null
     if isinstance(v, (np.integer,)):
         return int(v)
     if isinstance(v, (np.bool_,)):

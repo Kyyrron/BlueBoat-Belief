@@ -29,14 +29,18 @@ test/gate.sh            # runs python3 -m test.smoke_test in both environments
 
 | Environment | Result |
 |---|---|
-| A: `~/ros2_ws/.venv/bin/python3`, numpy 2.4.4, rosbags 0.11.9 | **ALL CHECKS PASSED (262 checks, 0 skipped)**, 55.1 s |
-| B: `/usr/bin/python3`, numpy 1.26.4 (what ROS nodes import), rosbags taken from the venv, appended last on the path | **ALL CHECKS PASSED (262 checks, 0 skipped)**, 65.2 s |
+| A: `~/ros2_ws/.venv/bin/python3`, numpy 2.4.4, rosbags 0.11.9 | **ALL CHECKS PASSED (294 checks, 0 skipped)**, 90.8 s |
+| B: `/usr/bin/python3`, numpy 1.26.4 (what ROS nodes import), rosbags taken from the venv, appended last on the path | **ALL CHECKS PASSED (294 checks, 0 skipped)**, 100.3 s |
 
-Last run: 2026-11-15, after the fore/aft arm (D-12, section [23]), with the Replanner checkout
-`f913a41` (clean) beside it. Before the change the same gate gave 241 checks, 0 skipped, in both
-environments. The Replanner's own gate (`/usr/bin/python3 -B -m test.smoke_test` in
-`BlueBoat-Replanner/blueboat_replanner/`), whose sections [20] and [22] drive this core: 278
-passed, 0 failed, 0 skipped, before and after the change; its tree was unchanged.
+Last run: 2026-12-17 (srv11), after map v2 (MATH §9.11; section [24]: the 15 cases of session 39's
+`test_map_v2.py`, mode v1 unchanged), with the Replanner's version-2 survey source tree beside it.
+Before map v2 the same gate gave 262 checks, 0 skipped, in both environments. The Replanner's own
+gate (`/usr/bin/python3 -B -m test.smoke_test` in `BlueBoat-Replanner/blueboat_replanner/`), whose
+sections [20] and [22] drive this core: 395 passed, 0 failed, 0 skipped.
+The recorded-run equality (`e4_bb_m1_s300004_hc_fixed` replayed with this core in v2 mode against
+session 39's reference cache: Δcertainty = 0 on every contact; v1 mode: the existing fields
+bit-identical to the installed core) is run outside the gate (the recording is 3.7 GB, local to
+srv11): `~/ros2_ws/sim_runs/v2_build_40/tests/test_belief_v2_recorded.py`.
 
 **What the gate establishes** (sections of `test/smoke_test.py`):
 

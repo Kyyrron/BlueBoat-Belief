@@ -123,7 +123,11 @@ class BeliefNode(Node):
         except (ConfigError, AreaError, InvalidParameterTypeException) as exc:
             self.get_logger().fatal(f"belief_map cannot start: {exc}")
             raise SystemExit(2) from exc
-        self.core = Belief(self.cfg, area)
+        try:
+            self.core = Belief(self.cfg, area)
+        except (ValueError, OSError, KeyError) as exc:      # map v2 parameter file (MATH §9.11)
+            self.get_logger().fatal(f"belief_map cannot start: certainty: {exc}")
+            raise SystemExit(2) from exc
         self.seq = 0                       # the sequence number of the last PUBLISHED grid
         self._last = None
         self.snap_n = 0
@@ -134,6 +138,13 @@ class BeliefNode(Node):
             f"area '{area.name}' ({area.source_format}) datum {area.lat0:.7f},{area.lon0:.7f}; grid "
             f"{self.core.geom.width}x{self.core.geom.height} @ {self.core.geom.resolution} m; "
             f"snapshots -> {self.run_dir}")
+        if self.cfg.certainty.mode == "v2":
+            self.get_logger().info(
+                f"certainty: map v2, sea {self.cfg.certainty.sea}, params {self.cfg.certainty.params_file} "
+                f"sha256 {self.core.contacts.v2_sha256} ({self.core.contacts.v2_params.get('version')}); "
+                f"found level {self.cfg.certainty.found_level}; ignore {sorted(self.core.ignore_classes)}")
+        else:
+            self.get_logger().info("certainty: v1 (Belief's own rule; no calibrated certainty)")
         if not self.cfg.detector.calibrated:
             self.get_logger().warn("detector.calibrated is false: scores are raw, p_exists is not a "
                                    "probability (calibration is a priority, docs/MATH.md)")

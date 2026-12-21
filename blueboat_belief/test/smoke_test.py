@@ -793,7 +793,8 @@ def section_layouts() -> None:
     check("BeliefContact.msg = contract CONTACT_FIELDS", not cmis and len(cdef) == len(CONTACT_FIELDS),
           ", ".join(cmis))
     consts = dict((c[0], c[2]) for c in ts.fielddefs["blueboat_belief_interfaces/msg/BeliefContact"][0])
-    check("BeliefContact constants", consts == {"STATE_CANDIDATE": 0, "STATE_CONFIRMED": 1, "SECTOR_UNKNOWN": 255})
+    check("BeliefContact constants", consts == {"STATE_CANDIDATE": 0, "STATE_CONFIRMED": 1, "SECTOR_UNKNOWN": 255,
+                                            "KIND_TARGET": 0, "KIND_OTHER": 1})
     b = Belief(BeliefConfig(), area_from_dict(sc.area_dict(-10, -40, 110, 40)))
     pings = sc.straight_pass(0, 0, 0.0, 1.0, 60.0)
     sc.feed(b, sc.events(pings, sc.odom_for(pings), sc.fixes_for(pings), sc.arrays_for(pings, [(30.0, 10.0)])))
@@ -1925,6 +1926,211 @@ def section_arm() -> None:
           g0 != gA and len(direct.contacts.contacts) == len(rO.contacts.contacts) == 2)
 
 
+# ============================================================================ [24] map v2
+E4_CLASSES = ["concrete_block", "debris", "drum_200l", "net_bundle", "pipe_steel", "plastic_box", "tire_car", "trap_pot"]
+
+
+def _v2_fixture():
+    import gzip
+
+    return json.load(gzip.open(ROOT / "test" / "data" / "map_v2_fixture.json.gz", "rt"))
+
+
+def _v1_L_from_looks(looks, v1) -> float:
+    """Belief's v1 L rebuilt from a contact's look records (MATH §9.1-§9.4; session 39's ``v1_L``)."""
+    from blueboat_belief.core.models import logit_scalar, rho_table
+
+    rho = rho_table(12, 0.0, True, 90.0)
+    lpi, lo, hi = logit_scalar(v1["base_rate"]), logit_scalar(v1["p_min"]), logit_scalar(v1["p_max"])
+    pfa = -math.log1p(-v1["pfa"]) if v1["pfa"] > 0 else 0.0
+    L, mask = lpi, 0
+    for lk in looks:
+        s = int(lk["s"])
+        r = 1.0 if lk["cr"] else float(rho[s, mask])
+        if lk["det"]:
+            q = min(max(float(lk["q"]), v1["p_min"]), v1["p_max"])
+            L = min(max(L + r * (logit_scalar(q) - lpi), lo), hi)
+        if lk.get("open", False):
+            continue
+        pd = float(lk["pd"] or 0.0)
+        if not lk["det"] and lk["cov"] and pd > 0.0:
+            L = min(max(L + math.log1p(-r * pd) + pfa, lo), hi)
+        if lk["det"] or (lk["cov"] and pd > 0.0):
+            mask |= 1 << s
+    return L
+
+
+def section_map_v2() -> None:
+    from blueboat_belief.core import map_v2 as mv
+    from blueboat_belief.core.area import area_from_dict
+    from blueboat_belief.core.belief import Belief
+    from blueboat_belief.core.config import BeliefConfig, ConfigError, effective_ignore_classes
+    from blueboat_belief.core.contacts import ContactTable, ContactTableV2, make_contact_table
+    from blueboat_belief.core.contract import CONTACT_FIELDS, model_params, to_grid_dict
+    from blueboat_belief.core.models import sigmoid_scalar
+    from test import scenarios as sc
+
+    print("[24] map v2: calibrated certainty (MATH §9.11; map_v2_spec.md §7, 15 cases + Belief's table)")
+    pfile = ROOT / "test" / "data" / "map_v2_params_fit1.json"
+    P, sha = mv.load_params(str(pfile))
+    check("params file read with its sha256 (fit1 = session 39's params_v2.json)",
+          sha == "b5210c73d601d86e7041adb488720b4d16731ee058955fe9d463f90ce04b1474" and P["version"] == "map_v2/1")
+    SEA, CI = "harbour_chop", {c: i for i, c in enumerate(E4_CLASSES)}
+
+    def look(q=None, cls="trap_pot", b=90.0, r=10.0, pd=0.76, first=False, s=3, open_=False):
+        det = q is not None
+        return {"s": s, "cr": first, "det": det, "cov": True, "pd": pd, "q": q if det else -1.0,
+                "cls": CI[cls] if det else -1, "r": r, "b": b, "open": open_}
+
+    fx = _v2_fixture()
+    # (1) v1 rebuilt from the looks equals Belief's L on the recorded run
+    bad = [c["uid"] for c in fx["v1_contacts"] if abs(_v1_L_from_looks(c["looks"], fx["v1"]) - c["L"]) >= 1e-9]
+    check("case 1: v1 L from the looks = Belief's L on e4_bb_m1_s300004_hc_fixed (|dL| < 1e-9)",
+          not bad and len(fx["v1_contacts"]) > 100, f"{len(fx['v1_contacts'])} contact records, {len(bad)} off")
+    # (2) pinned first look
+    r = mv.certainty([look(0.9, first=True)], SEA, P, E4_CLASSES)
+    check("case 2: one first look q 0.9 -> L = first[harbour_chop|target](0.9), cert = calib(L)",
+          close(r["L"], mv.interp_knots(P["first"][f"{SEA}|target"], 0.9))
+          and close(r["cert"], mv.interp_knots(P["calib"][f"{SEA}|target"], r["L"])))
+    # (3) geometry
+    check("case 3: box 90 deg same, 45 deg new; long 90 deg new, 180 deg same; round any",
+          mv.relation(180.0, [90.0], "box") == "same" and mv.relation(135.0, [90.0], "box") == "new"
+          and mv.relation(180.0, [90.0], "long") == "new" and mv.relation(270.0, [90.0], "long") == "same"
+          and mv.relation(135.0, [90.0], "round") == "any")
+    # (4) PD* = 0 miss and open look change nothing; a closed covered miss lowers L
+    base = [look(0.7, first=True)]
+    L0 = mv.certainty(base, SEA, P, E4_CLASSES)["L"]
+    check("case 4: a miss with PD* = 0 and an open look change nothing; a closed covered miss lowers L",
+          close(mv.certainty(base + [look(None, pd=0.0)], SEA, P, E4_CLASSES)["L"], L0)
+          and close(mv.certainty(base + [look(None, open_=True)], SEA, P, E4_CLASSES)["L"], L0)
+          and mv.certainty(base + [look(None)], SEA, P, E4_CLASSES)["L"] < L0)
+    # (5)-(12) monotone in the score
+    for sea in ("harbour_chop", "field_matched"):
+        for cls in ("trap_pot", "pipe_steel", "tire_car", "debris"):
+            prev, ok = -1.0, True
+            for q in (0.01, 0.1, 0.3, 0.6, 0.85, 0.99):
+                cv = mv.certainty([look(0.6, cls=cls, first=True), look(q, cls=cls, b=0.0, r=12.0)], sea, P,
+                                  E4_CLASSES)["cert"]
+                ok &= cv >= prev - 1e-12
+                prev = cv
+            check(f"case 5-12: certainty never falls with a higher re-look score ({sea}, {cls})", ok)
+    # (13) fallback to the band "*" key
+    key = next(k for k in sorted(P["det"]) if k.startswith(f"{SEA}|target|box|same|") and not k.endswith("*"))
+    star = key.rsplit("|", 1)[0] + "|*"
+    p2 = dict(P, det={k: v for k, v in P["det"].items() if k != key})
+    band = int(key.rsplit("|", 1)[1])
+    rr = {0: 5.0, 1: 10.0, 2: 16.0, 3: 22.0}[band]
+    Lf = mv.certainty([look(0.6, first=True, b=90.0), look(0.9, b=180.0, r=rr)], SEA, p2, E4_CLASSES)["L"]
+    want = max(-12, min(12, mv.interp_knots(P["first"][f"{SEA}|target"], 0.6) + p2["det"][star][mv.qbin_of(0.9)]))
+    check("case 13: a key missing at band level uses the ...|rel|* value", close(Lf, want), f"{key} -> {star}")
+    # (14) clamp
+    r = mv.certainty([look(0.99, first=True)] + [look(0.99, b=float(10 * i)) for i in range(40)], SEA, P, E4_CLASSES)
+    check("case 14: 40 detected looks clamp L to 12, certainty = calib(12)",
+          close(r["L"], 12.0) and close(r["cert"], mv.interp_knots(P["calib"][f"{SEA}|target"], 12.0)))
+    # (15) session 39's ContactTableV2 replay equals the rule
+    bad = [c["uid"] for c in fx["v2_contacts"]
+           if abs(mv.certainty(c["looks"], fx["v2_sea"], P, E4_CLASSES)["cert"] - c["v2"]["cert"]) > 1e-12]
+    check("case 15: the recorded ContactTableV2 replay equals the rule on every contact (dcert = 0)",
+          not bad and len(fx["v2_contacts"]) > 10, f"{len(fx['v2_contacts'])} contacts")
+
+    # ---- Belief's own table
+    cfg2 = BeliefConfig().with_values(detector={"class_names": E4_CLASSES, "base_rate": 0.0917,
+                                                "ignore_classes": ["dummy_center", "debris", "plastic_box", "net_bundle"]},
+                                      certainty={"mode": "v2", "params_file": str(pfile), "params_sha256": sha})
+    check("config: v1 is the default; v2 needs a params file; unknown mode / sea refused",
+          BeliefConfig().certainty.mode == "v1" and all(_raises_cfg(lambda v=v: BeliefConfig().with_values(certainty=v))
+                                                         for v in ({"mode": "v2"}, {"mode": "v3"}, {"sea": "storm"},
+                                                                   {"found_level": 1.0})))
+    check("v2 drops debris from the ignored classes, v1 keeps the list",
+          effective_ignore_classes(cfg2) == ("dummy_center", "plastic_box", "net_bundle")
+          and effective_ignore_classes(cfg2.with_values(certainty={"mode": "v1"})) == cfg2.detector.ignore_classes)
+    t2 = make_contact_table(cfg2)
+    check("make_contact_table: v1 -> ContactTable, v2 -> ContactTableV2 with the file's sha256",
+          type(make_contact_table(BeliefConfig())) is ContactTable and isinstance(t2, ContactTableV2)
+          and t2.v2_sha256 == sha)
+    try:
+        make_contact_table(cfg2.with_values(certainty={"params_sha256": "0" * 64}))
+        ok = False
+    except ValueError:
+        ok = True
+    check("a params file whose sha256 differs from certainty.params_sha256 is refused", ok)
+    R = np.eye(2) * 1.09
+    c, _ = t2.add_detection(1.0, 0, 3, 0.9, np.array([5.0, 5.0]), R, "a", "trap_pot", 90.0, 10.0)
+    ref = mv.certainty(c.looks, SEA, P, E4_CLASSES)
+    check("first detection: L = rule's L, certainty = calib, kind target, p_exists = sigmoid(L)",
+          close(c.L, ref["L"]) and close(c.certainty, ref["cert"]) and c.kind == mv.KIND_TARGET
+          and close(c.p_exists, sigmoid_scalar(ref["L"])))
+    t2.observe(30.0, 0, 6, {7: 0.76}, {c.uid: 7}, True, (0.0, 0.0), 180.0)   # new sector: a covered miss look
+    t2.close_all()
+    ref = mv.certainty(c.looks, SEA, P, E4_CLASSES)
+    check("a covered miss, closed: L and certainty recomputed at the close (= the rule on the looks)",
+          len(c.looks) == 2 and close(c.L, ref["L"]) and close(c.certainty, ref["cert"]) and ref["L"] < mv.interp_knots(
+              P["first"][f"{SEA}|target"], 0.9))
+    d, _ = t2.add_detection(40.0, 1, 2, 0.6, np.array([30.0, 30.0]), R, "b", "debris", 60.0, 12.0)
+    check("a debris contact is kind other", d.kind == mv.KIND_OTHER)
+    t3 = make_contact_table(cfg2.with_values(contact={"prune_p": 0.05}))
+    hi_, _ = t3.add_detection(1.0, 0, 3, 0.9, np.array([5.0, 5.0]), R, "a", "trap_pot", 90.0, 10.0)
+    low, _ = t3.add_detection(5.0, 0, 2, 0.001, np.array([60.0, 60.0]), R, "c", "trap_pot", 60.0, 10.0)
+    Llow = mv.certainty(low.looks, SEA, P, E4_CLASSES)["L"]
+    check("no pruning while the look is open, even below prune_p", low.uid in t3.contacts and t3.prune() is None
+          and low.uid in t3.contacts)
+    t3.close_all()
+    check("pruning: a closed candidate with sigmoid(raw L) < prune_p is retired; the others stay",
+          sigmoid_scalar(Llow) < 0.05 and low.uid not in t3.contacts and hi_.uid in t3.contacts and t3.retired == 1,
+          f"sigmoid(L) {sigmoid_scalar(Llow):.2e}")
+    dd = {x["uid"]: x for x in t2.to_dicts(E4_CLASSES)}[np.uint32(c.uid)]
+    check("published: certainty, kind, l_raw, n_counted_looks, look_counted (MATH §9.11.6)",
+          close(float(dd["certainty"]), np.float32(c.certainty)) and int(dd["kind"]) == 0
+          and float(dd["l_raw"]) == float(np.float32(c.L)) and int(dd["n_counted_looks"]) == 2
+          and dd["look_counted"].tolist() == [True, True])
+    check("contract table lists the five added contact fields",
+          {"certainty", "kind", "l_raw", "n_counted_looks", "look_counted"} <= set(CONTACT_FIELDS))
+    # ---- the facade on a synthetic survey: v2 table = the rule over every contact's looks; v1 untouched
+    area = area_from_dict(sc.area_dict(-10, -40, 110, 60))
+    pings = sc.lawn(0, 0, 3, 18.0, 100.0)
+    targets = [(25.0, 9.0), (55.0, 27.0), (80.0, -8.0), (40.0, 45.0)]
+
+    def run(cfg, cls):
+        b = Belief(cfg, area)
+        arrays = sc.arrays_for(pings, targets, seed=7, cls=cls)
+        sc.feed(b, sc.events(pings, sc.odom_for(pings), sc.fixes_for(pings, noise_m=0.3, seed=7), arrays))
+        b.finish()
+        return b
+
+    bv2 = run(cfg2, "trap_pot")
+    errs = [abs(mv.certainty(cc.looks, SEA, P, E4_CLASSES)["cert"] - cc.certainty) for cc in bv2.contacts.contacts.values()]
+    check("synthetic survey in v2: every contact's certainty = the rule over its looks (dcert = 0)",
+          len(errs) >= 4 and max(errs) == 0.0, f"{len(errs)} contacts")
+    bdeb = run(cfg2, "debris")
+    check("v2 keeps debris detections (kind other); v1 with the same list ignores them",
+          len(bdeb.contacts.contacts) >= 4 and all(cc.kind == mv.KIND_OTHER for cc in bdeb.contacts.contacts.values())
+          and len(run(cfg2.with_values(certainty={"mode": "v1"}), "debris").contacts.contacts) == 0)
+    mp = model_params(bv2)["certainty"]
+    check("model_params_json says mode v2, the sea, the table sea and the params sha256",
+          mp["mode"] == "v2" and mp["params_sha256"] == sha and mp["table_sea"] == "harbour_chop"
+          and mp["params_version"] == "map_v2/1")
+    calm = run(cfg2.with_values(certainty={"sea": "calm"}), "trap_pot")
+    check("calm uses the harbour_chop tables, flagged",
+          model_params(calm)["certainty"]["calm_uses_harbour_chop"] is True
+          and [cc.certainty for cc in calm.contacts.contacts.values()]
+          == [cc.certainty for cc in bv2.contacts.contacts.values()])
+    b1 = run(BeliefConfig(), "block")
+    d1 = to_grid_dict(b1)["contacts"]
+    check("v1: certainty NaN, l_raw = float32(L), kind target (Belief's rule unchanged)",
+          all(math.isnan(float(x["certainty"])) and int(x["kind"]) == 0 for x in d1)
+          and [float(x["l_raw"]) for x in d1] == [float(np.float32(cc.L)) for _u, cc in sorted(b1.contacts.contacts.items())])
+
+
+def _raises_cfg(fn) -> bool:
+    from blueboat_belief.core.config import ConfigError
+
+    try:
+        fn()
+    except ConfigError:
+        return True
+    return False
+
+
 def main() -> int:
     t0 = time.perf_counter()
     for sec in (section_import_sweep, section_config_geo, section_area, section_alignment, section_pose,
@@ -1932,7 +2138,7 @@ def main() -> int:
                 section_layouts, section_adapters, section_determinism, section_localisation,
                 section_rejections, section_performance, section_snapshot, section_packaging,
                 section_bag_replay, section_turns, section_tools, section_records, section_consumer,
-                section_arm):
+                section_arm, section_map_v2):
         sec()
     print(f"\nALL CHECKS PASSED ({N_CHECKS} checks, {N_SKIPS} skipped, {time.perf_counter() - t0:.1f} s)")
     return 0

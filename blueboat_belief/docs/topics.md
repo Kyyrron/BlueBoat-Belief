@@ -229,6 +229,15 @@ image, empty ones included**, as Perception does, or Belief must run ungated.
   the look's best detection, else at its first observing ping), `look_detected`.
 - `detection_ids` = `"<array stamp ns>:<Detection2D.id>"`, because Perception's ids restart at
   every GCS START.
+- **Map v2** (`MATH.md` §9.11; added fields).
+  - `certainty`: the calibrated share real of contacts like this one under `certainty.mode: v2`. It is NaN under
+    v1.
+  - `kind`: `KIND_TARGET` 0 or `KIND_OTHER` 1 (debris).
+  - `l_raw`: the active rule's log-odds, with `p_exists` = σ(`l_raw`), not calibrated in either mode.
+  - `n_counted_looks` and `look_counted[]`: a look counts when detected, or covered with PD* > 0. `look_counted` is
+    aligned with `look_bearings_deg`.
+  - A v2 consumer reads `certainty` and `kind`, and never `p_exists`. "Found" is `certainty ≥ found_level`
+    (`model_params_json.certainty.found_level`).
 
 ## 7. `QueryBelief`
 
@@ -340,6 +349,7 @@ change):
 | D-C3 | `first_confidence` | the creating detection's score, **raw while `detector_calibrated` is false** | Perception's calibration is the identity |
 | D-C4 | (added) `area_x`, `area_y` | the survey polygon in the map frame | the Replanner checks its mission polygon against it |
 | D-C5 | (added) `look_detected`; `detection_ids` format | per-look detected flag; ids `"<array stamp ns>:<id>"` | Perception ids restart at every GCS START |
+| D-C7 | (added) `certainty`, `kind`, `l_raw`, `n_counted_looks`, `look_counted`; constants `KIND_TARGET`, `KIND_OTHER` | map v2's calibrated certainty and the look data its consumers need (`MATH.md` §9.11) | the version-2 survey reads certainty and the counted looks' bearings (spec_session40 §1–§2) |
 | D-C6 | `shadow_known`, `has_shadow` | always `false` (degraded, as C-6 allows) | no input carries shadow information |
 
 **`model_params_json` keys** (schema 1): `pd_model`, `pfa`, `rho_model` (`ordering`,
@@ -348,7 +358,9 @@ change):
 `coverage_source` (`records` / `arrays` / `none`), `detector_calibrated` (configured),
 `detector_calibrated_observed` (newest image record; `null` before one), and
 `transducer_x_offset` (`source`: `message` / `config`; `min_m`, `max_m` over the applied pings,
-`null` before any; added 2026-11-15, additive, schema still 1).
+`null` before any; added 2026-11-15, additive, schema still 1), and `certainty` (`mode`, `sea`, `table_sea`,
+`calm_uses_harbour_chop`, `found_level`, `params_file`, `params_sha256`, `params_version`, `ignore_classes` in
+effect; added 2026-12-17, additive, schema still 1).
 
 ## 11. Notes for a consumer
 

@@ -414,6 +414,54 @@ the adjacent lane on the same line, close in with score 0.9 keeps `p_exists = 0.
 - It is not changed here: with uncalibrated scores `p_exists` is not a probability anyway, and
   a pairwise form for mixed detections and misses would be a new model. `TODO.md` [P2].
 
+### 9.11 Map v2: calibrated certainty (`certainty.mode: v2`)
+
+Implemented by `core/map_v2.py` (the rule) and `contacts.ContactTableV2` (the table); checked in [24].
+The reference is session 39's `map_v2/rule.py` and `map_v2_spec.md`. The tables are **data**: they were fitted on
+the E4 development missions (and, for `params_v2_cal2`, the calibration also on the campaign-2 val and test surveys).
+Nothing here is tuned. The default stays v1 (§9.1–§9.10, unchanged).
+
+1. **What it says.** `certainty` = the share of contacts like this one that are real, calibrated per sea and kind.
+   - Kind: **target** (concrete block, drum, pipe, tyre, trap) or **other** (debris).
+   - A consumer calls a contact *found* at `certainty ≥ certainty.found_level` (0.5).
+2. **Look features.** The looks are §9 item 2's, unchanged. A look **counts** when it is detected, or covered with
+   PD* > 0. For each look:
+   - **Class before the look:** argmax of `α₀ + Σ q*` over the earlier detected looks, by class. The first look
+     takes its own class.
+   - **Shape:** box (concrete, trap, plastic box; period 90°), long (pipe, drum, debris; 180°) or round (tyre,
+     net bundle; no period).
+   - **Band:** range < 8, 8–14, 14–20 or ≥ 20 m.
+   - **rel:** `same` when the look bearing, folded with the shape's period, lies within a quarter period of an
+     earlier counted, closed look; `new` otherwise; `any` for round shapes.
+   - **qbin:** edges 0.05, 0.2, 0.5, 0.8.
+3. **Log-odds.**
+   - First look: `L = first[sea|kind](q₀)`, piecewise-linear knots.
+   - Each later detected look: `L += det[sea|kind|shape|rel|band][qbin]`.
+   - Each later counted look that is closed and not detected: `L += miss[sea|kind|shape|rel|band]`.
+   - Key fallback: the full key, then `…|rel|*`, then `…|*|*`, then `sea|kind|*|*|*`.
+   - L is clamped to ±12. There is no ρ, no π and no PFA term.
+4. **Certainty.** `calib[sea|kind](L)`, an isotonic piecewise-linear interpolation, with kind taken from the
+   contact's class now.
+   - `certainty.sea`: `harbour_chop`, `field_matched` or `calm`. Calm has no table: it uses harbour_chop and is
+     flagged in `model_params_json.certainty.calm_uses_harbour_chop`.
+5. **The table.** `ContactTableV2` keeps association, looks, position, class and state exactly as §9–§10. After
+   every detection (§9 item 3/4) and every look close (item 5), it recomputes `c.L` = raw v2 L, `c.certainty` and
+   `c.kind` from the look history.
+   - In v2, `debris` is removed from `detector.ignore_classes` (published as kind other, never asked for an angle
+     look). Plastic box and net bundle stay ignored when listed.
+6. **Published.**
+   - `certainty` (NaN in v1), `kind`, `l_raw` (the active rule's L), `n_counted_looks` and `look_counted[]`.
+   - `p_exists = σ(l_raw)` is **not calibrated** in either mode. Consumers of v2 read `certainty`.
+   - `model_params_json.certainty`: mode, sea, table sea, found level, params file, `params_sha256`,
+     `params_version`, and the effective ignore list.
+7. **Pruning.** A candidate with no open look and `σ(raw L) < contact.prune_p` is dropped. `contact.max_contacts`
+   stays (lowest `p_exists` first).
+8. **Parameter file.**
+   - `certainty.params_file` is an absolute path to a `map_v2/1` JSON. The installed copies are under
+     `share/blueboat_belief/config/map_v2/`.
+   - It is read once, at start. Its sha256 is logged and recorded.
+   - With `certainty.params_sha256` set, any other file is refused.
+
 ## 10. Contacts: position and class
 
 Implemented in `contacts.Contact.covariance`; checked in [7] and [13].

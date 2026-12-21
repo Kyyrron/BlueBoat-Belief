@@ -92,6 +92,16 @@ class ContactCfg:
 
 
 @dataclass(frozen=True)
+class CertaintyCfg:
+    """Map v2 (docs/MATH.md §9.11). v1 = Belief's own rule (§9.1-§9.4), unchanged and the default."""
+    mode: str = "v1"                     # v1 | v2
+    params_file: str = ""                # v2: absolute path of a map_v2/1 parameter file (fitted, session 39)
+    params_sha256: str = ""              # v2, optional: the file's expected sha256 (refused if it differs)
+    sea: str = "harbour_chop"            # v2 table: harbour_chop | field_matched | calm (= harbour_chop, flagged)
+    found_level: float = 0.5             # the certainty a consumer calls "found" (published, not used here)
+
+
+@dataclass(frozen=True)
 class UncertaintyCfg:
     """Fallback detection covariance (brief §6.6) when a detection's covariance is invalid."""
     sigma_pose_m: float = 1.0
@@ -174,7 +184,8 @@ class IoCfg:
 _SECTIONS = {
     "grid": GridCfg, "aspect": AspectCfg, "look": LookCfg, "prior": PriorCfg,
     "detector": DetectorCfg, "clamp": ClampCfg, "pd": PdCfg, "rho": RhoCfg,
-    "association": AssociationCfg, "contact": ContactCfg, "uncertainty": UncertaintyCfg,
+    "association": AssociationCfg, "contact": ContactCfg, "certainty": CertaintyCfg,
+    "uncertainty": UncertaintyCfg,
     "pose": PoseCfg, "ping": PingCfg, "alignment": AlignmentCfg, "coverage": CoverageCfg,
     "turn": TurnCfg, "area": AreaCfg, "publish": PublishCfg, "snapshot": SnapshotCfg, "io": IoCfg,
 }
@@ -182,6 +193,8 @@ _SECTIONS = {
 ORDERINGS = ("sequential", "paull_pairwise")
 COVERAGE_SOURCES = ("auto", "arrays", "records")
 X_OFFSET_SOURCES = ("message", "config")
+CERTAINTY_MODES = ("v1", "v2")
+CERTAINTY_SEAS = ("harbour_chop", "field_matched", "calm")
 
 
 def _coerce(cls, name: str, value: Any, where: str) -> Any:
@@ -231,6 +244,7 @@ class BeliefConfig:
     rho: RhoCfg = field(default_factory=RhoCfg)
     association: AssociationCfg = field(default_factory=AssociationCfg)
     contact: ContactCfg = field(default_factory=ContactCfg)
+    certainty: CertaintyCfg = field(default_factory=CertaintyCfg)
     uncertainty: UncertaintyCfg = field(default_factory=UncertaintyCfg)
     pose: PoseCfg = field(default_factory=PoseCfg)
     ping: PingCfg = field(default_factory=PingCfg)
@@ -295,6 +309,19 @@ class BeliefConfig:
         return replace(self, **kw)
 
 
+def certainty_sea(c: BeliefConfig) -> str:
+    """The map v2 table used for the configured sea: calm has no table and uses harbour_chop (flagged in the
+    model parameters)."""
+    return "harbour_chop" if c.certainty.sea == "calm" else c.certainty.sea
+
+
+def effective_ignore_classes(c: BeliefConfig) -> Tuple[str, ...]:
+    """detector.ignore_classes, minus "debris" in map v2 (debris is kept as kind "other"; MATH §9.11.5)."""
+    if c.certainty.mode == "v2":
+        return tuple(x for x in c.detector.ignore_classes if x != "debris")
+    return c.detector.ignore_classes
+
+
 def unwrap_ros_params(d: Mapping[str, Any]) -> Mapping[str, Any]:
     """``{node: {ros__parameters: {...}}}`` -> ``{...}`` (one node only)."""
     if len(d) == 1:
@@ -334,6 +361,11 @@ def validate(c: BeliefConfig) -> None:
     need(c.contact.max_contacts >= 1, "contact.max_contacts must be >= 1")
     need(c.contact.confirm_looks >= 1, "contact.confirm_looks must be >= 1")
     need(c.contact.dirichlet_alpha0 > 0, "contact.dirichlet_alpha0 must be > 0")
+    need(c.certainty.mode in CERTAINTY_MODES, f"certainty.mode must be one of {CERTAINTY_MODES}")
+    need(c.certainty.sea in CERTAINTY_SEAS, f"certainty.sea must be one of {CERTAINTY_SEAS}")
+    need(0.0 < c.certainty.found_level < 1.0, "certainty.found_level must be in (0, 1)")
+    need(c.certainty.mode == "v1" or c.certainty.params_file != "",
+         "certainty.params_file is required when certainty.mode is v2")
     need(c.pose.stamp_tolerance_s > 0 and c.pose.buffer_s > 0, "pose tolerances must be > 0")
     need(c.pose.frozen_count >= 1, "pose.frozen_count must be >= 1")
     need(c.ping.transducer_x_offset_source in X_OFFSET_SOURCES,

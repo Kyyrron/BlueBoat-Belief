@@ -48,6 +48,15 @@ belief_map:
       confirm_looks: 2
       confirm_distinct_sectors: false
       dirichlet_alpha0: 1.0
+    # existence rule (docs/MATH.md §9.11): v1 = Belief's own (default); v2 = map v2, calibrated certainty from a
+    # fitted parameter file (absolute path; installed copies under share/blueboat_belief/config/map_v2/). In v2,
+    # debris is no longer ignored (kind "other"). params_sha256 (optional) refuses any other file.
+    certainty:
+      mode: "v1"
+      params_file: ""
+      params_sha256: ""
+      sea: "harbour_chop"
+      found_level: 0.5
     uncertainty:
       sigma_pose_m: 1.0
       sigma_yaw_deg: 2.0

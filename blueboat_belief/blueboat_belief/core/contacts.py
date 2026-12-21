@@ -3,6 +3,11 @@
 Not a multi-Bernoulli / RFS filter: nearest-neighbour association inside a 2 m AND chi-square
 gate, no clutter model (brief §17.7). PRIORITY: while ``detector.calibrated`` is false the
 score ``q`` is raw and ``p_exists`` is a score-derived index, not a probability.
+
+``ContactTableV2`` (map v2, MATH §9.11) keeps association, looks, position and class exactly as
+``ContactTable`` and only replaces the existence log-odds: after every detection and every look
+close, ``L`` is recomputed from the look history (``map_v2.certainty``) and the calibrated
+``certainty`` is set beside it. ``p_exists`` = sigmoid(raw v2 L) is then not calibrated either.
 """
 
 from __future__ import annotations
@@ -13,7 +18,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .config import BeliefConfig
+from . import map_v2
+from .config import BeliefConfig, certainty_sea
 from .models import logit_scalar, pfa_log_factor, rho_table, sigmoid_scalar
 
 STATE_CANDIDATE = 0
@@ -59,6 +65,8 @@ class Contact:
     P: np.ndarray = field(default_factory=lambda: np.eye(2))
     state: int = STATE_CANDIDATE
     looked_mask: int = 0
+    certainty: float = float("nan")         # map v2 only (MATH §9.11); NaN under v1
+    kind: int = map_v2.KIND_TARGET           # 0 target, 1 other (debris)
 
     @property
     def p_exists(self) -> float:
@@ -282,6 +290,10 @@ class ContactTable:
             self._refuse(self.contacts[uid])
 
     # ------------------------------------------------------------------ read-out
+    def _kind(self, c: Contact, class_names: Sequence[str], a: np.ndarray) -> int:
+        """Kind of the contact's class now (debris = other); v2 keeps the rule's own (MATH §9.11)."""
+        return map_v2.KIND_OTHER if class_names[int(np.argmax(a))] == "debris" else map_v2.KIND_TARGET
+
     def to_dicts(self, class_names: Sequence[str]) -> List[dict]:
         out = []
         for uid in sorted(self.contacts):
@@ -293,6 +305,7 @@ class ContactTable:
             ids: List[str] = []
             for lk in c.looks:
                 ids.extend(lk.detection_ids)
+            counted = [map_v2.look_counted(lk) for lk in c.looks]
             out.append({
                 "uid": np.uint32(c.uid),
                 "x": float(c.x), "y": float(c.y),
@@ -314,5 +327,69 @@ class ContactTable:
                 "look_ranges_m": np.asarray([lk.range_m for lk in c.looks], dtype=np.float32),
                 "look_detected": np.asarray([lk.detected for lk in c.looks], dtype=bool),
                 "detection_ids": ids,
+                "certainty": np.float32(c.certainty),
+                "kind": np.uint8(self._kind(c, class_names, a)),
+                "l_raw": np.float32(c.L),
+                "n_counted_looks": np.uint16(min(sum(counted), 65535)),
+                "look_counted": np.asarray(counted, dtype=bool),
             })
         return out
+
+
+class ContactTableV2(ContactTable):
+    """Map v2 (MATH §9.11): Belief's contact table with the existence log-odds replaced by the v2 rule.
+
+    Overrides ``add_detection``, ``_close`` and ``prune`` only (session 39's reference ``ContactTableV2``).
+    ``c.L`` = raw v2 L (clamped to +-12; the v1 clamp and rho are not used), ``c.certainty`` = calibrated value,
+    ``c.kind`` = kind of the contact's class now. Pruning: candidates with no open look and sigmoid(raw L) <
+    ``contact.prune_p``; ``contact.max_contacts`` stays.
+    """
+
+    def __init__(self, cfg: BeliefConfig, params: dict, params_sha256: str = "") -> None:
+        super().__init__(cfg)
+        self.v2_params = params
+        self.v2_sha256 = params_sha256
+        self.v2_sea = certainty_sea(cfg)
+        self.v2_names = list(cfg.detector.class_names)
+
+    def _v2(self, c: Contact) -> None:
+        r = map_v2.certainty(c.looks, self.v2_sea, self.v2_params, self.v2_names)
+        c.L = float(r["L"])
+        c.certainty = float(r["cert"])
+        c.kind = map_v2.KIND_OTHER if r["kind"] == "other" else map_v2.KIND_TARGET
+
+    def add_detection(self, t: float, epoch: int, sector: int, q: float, z: np.ndarray,
+                      R: np.ndarray, det_id: str, class_name: str, bearing_deg: float,
+                      range_m: float) -> Tuple[Contact, bool]:
+        c, created = super().add_detection(t, epoch, sector, q, z, R, det_id, class_name, bearing_deg, range_m)
+        self._v2(c)
+        return c, created
+
+    def _close(self, c: Contact, lk: Look) -> None:
+        was_open = lk.open
+        super()._close(c, lk)
+        if was_open:
+            self._v2(c)
+
+    def _kind(self, c: Contact, class_names: Sequence[str], a: np.ndarray) -> int:
+        return int(c.kind)
+
+    def prune(self) -> None:
+        thr = self.cfg.contact.prune_p
+        for uid in sorted(self.contacts):
+            c = self.contacts[uid]
+            if c.state == STATE_CANDIDATE and c.current is None and c.p_exists < thr:
+                del self.contacts[uid]
+                self.retired += 1
+        self._cap()
+
+
+def make_contact_table(cfg: BeliefConfig) -> ContactTable:
+    """The table of the configured mode: ``ContactTable`` (v1) or ``ContactTableV2`` (v2, params read here)."""
+    if cfg.certainty.mode == "v2":
+        params, sha = map_v2.load_params(cfg.certainty.params_file)
+        want = cfg.certainty.params_sha256.strip().lower()
+        if want and want != sha:
+            raise ValueError(f"certainty.params_file sha256 {sha} differs from certainty.params_sha256 {want}")
+        return ContactTableV2(cfg, params, sha)
+    return ContactTable(cfg)
